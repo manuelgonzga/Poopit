@@ -9,6 +9,7 @@ interface LogsState {
   loadLogs: () => Promise<void>;
   addLog: (entry: Omit<LogEntry, 'id' | 'timestamp'>, timestamp?: number) => Promise<void>;
   deleteLog: (id: string) => Promise<void>;
+  clearAllLogs: () => Promise<void>;
   getLogsForDate: (date: string) => LogEntry[];
   getTodayLogs: () => LogEntry[];
   getWeekLogs: () => LogEntry[];
@@ -50,6 +51,11 @@ export const useLogsStore = create<LogsState>((set, get) => ({
     const updated = get().logs.filter((l) => l.id !== id);
     set({ logs: updated });
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+  },
+
+  clearAllLogs: async () => {
+    set({ logs: [] });
+    await AsyncStorage.removeItem(STORAGE_KEY);
   },
 
   getLogsForDate: (date: string) => {

@@ -1,9 +1,11 @@
-import Constants from 'expo-constants';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 
 const REWARDED_ID = 'ca-app-pub-2998281942732349/5404561106';
 const INTERSTITIAL_ID = 'ca-app-pub-2998281942732349/2806317923';
 
-export const isExpoGo = Constants.appOwnership === 'expo';
+export const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+
+let MobileAdsClass: any = null;
 
 type AdState = 'idle' | 'loading' | 'ready' | 'showing';
 
@@ -22,6 +24,7 @@ async function loadModule() {
   if (RewardedAdClass) return true;
   try {
     const mod = await import('react-native-google-mobile-ads');
+    MobileAdsClass = mod.default;
     RewardedAdClass = mod.RewardedAd;
     InterstitialAdClass = mod.InterstitialAd;
     RewardedAdEventType = mod.RewardedAdEventType;
@@ -41,7 +44,7 @@ function preloadRewarded() {
   rewardedAd.addAdEventListener(RewardedAdEventType.LOADED, () => {
     rewardedState = 'ready';
   });
-  rewardedAd.addAdEventListener('error', () => {
+  rewardedAd.addAdEventListener(AdEventType.ERROR, () => {
     rewardedState = 'idle';
     setTimeout(preloadRewarded, 30000);
   });
@@ -68,6 +71,7 @@ export async function initAds() {
   if (isExpoGo) return;
   const ok = await loadModule();
   if (!ok) return;
+  await MobileAdsClass().initialize();
   preloadRewarded();
   preloadInterstitial();
 }
@@ -75,24 +79,24 @@ export async function initAds() {
 /** Show rewarded ad. Returns true if reward earned. */
 export function showRewarded(): Promise<boolean> {
   if (isExpoGo) return Promise.resolve(true);
-  if (rewardedState !== 'ready' || !rewardedAd) return Promise.resolve(true); // not loaded yet, don't block
+  if (rewardedState !== 'ready' || !rewardedAd) return Promise.resolve(true); // ad not ready (slow network/error) — let user in as fallback
 
   return new Promise((resolve) => {
     rewardedState = 'showing';
 
+    let rewarded = false;
+
     rewardedAd.addAdEventListener(RewardedAdEventType.EARNED_REWARD, () => {
-      rewardedState = 'idle';
-      preloadRewarded(); // start loading next one
-      resolve(true);
+      rewarded = true;
     });
 
-    rewardedAd.addAdEventListener('closed', () => {
+    rewardedAd.addAdEventListener(AdEventType.CLOSED, () => {
       rewardedState = 'idle';
       preloadRewarded();
-      resolve(false);
+      resolve(rewarded);
     });
 
-    rewardedAd.addAdEventListener('error', () => {
+    rewardedAd.addAdEventListener(AdEventType.ERROR, () => {
       rewardedState = 'idle';
       preloadRewarded();
       resolve(false);

@@ -5,6 +5,9 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
+  Alert,
+  ActivityIndicator,
+  Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -22,20 +25,28 @@ import {
   addDays,
 } from 'date-fns';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
-import { ChevronLeft, ChevronRight } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Download } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { useLogsStore } from '@/store/logsStore';
+import { useLanguageStore } from '@/store/languageStore';
+import { usePurchasesStore } from '@/store/purchasesStore';
 import { Colors } from '@/constants/colors';
 import { useI18n } from '@/hooks/useI18n';
 import RecentTimeline from '@/components/dashboard/RecentTimeline';
+import { exportAsPdf, exportAsCsv } from '@/utils/exportReport';
 
 const DAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
 export default function CalendarScreen() {
   const insets = useSafeAreaInsets();
   const { t, formatDate } = useI18n();
+  const language = useLanguageStore((s) => s.language);
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDay, setSelectedDay] = useState<Date>(new Date());
+  const [exporting, setExporting] = useState(false);
+  const logs = useLogsStore((s) => s.logs);
   const getLogsForDate = useLogsStore((s) => s.getLogsForDate);
+  const isPremium = usePurchasesStore((s) => s.isPremium);
 
   const monthStart = startOfMonth(currentDate);
   const monthEnd = endOfMonth(currentDate);
@@ -46,11 +57,11 @@ export default function CalendarScreen() {
   const selectedLogs = getLogsForDate(format(selectedDay, 'yyyy-MM-dd'));
 
   const dayLabels = React.useMemo(() => {
-    // calStart is always a Monday since weekStartsOn: 1
-    return Array.from({ length: 7 }).map((_, i) => 
+    return Array.from({ length: 7 }).map((_, i) =>
       formatDate(addDays(calStart, i), 'EEEE').charAt(0).toUpperCase()
     );
   }, [calStart, formatDate]);
+
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -58,6 +69,59 @@ export default function CalendarScreen() {
         {/* ── Header ───────────────────── */}
         <Animated.View entering={FadeIn.duration(400)} style={styles.header}>
           <Text style={styles.screenTitle}>{t('tabHistory')}</Text>
+        </Animated.View>
+
+        {/* ── Export buttons ────────────── */}
+        <Animated.View entering={FadeInDown.delay(40).duration(400)} style={styles.exportRow}>
+          <TouchableOpacity
+            onPress={async () => {
+              if (!isPremium) { router.push('/paywall'); return; }
+              setExporting(true);
+              try { await exportAsPdf(logs, language); }
+              catch (e: any) { Alert.alert('Export error', String(e?.message ?? e)); }
+              finally { setExporting(false); }
+            }}
+            style={[styles.exportCard, !isPremium && styles.exportCardLocked]}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.exportIconBox, !isPremium && styles.exportIconBoxLocked]}>
+              {exporting
+                ? <ActivityIndicator size={14} color={isPremium ? Colors.primary : Colors.textPrimary} />
+                : isPremium
+                  ? <Download size={14} color={Colors.primary} strokeWidth={2} />
+                    : <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 36, height: 36 }} />
+              }
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.exportCardTitle, !isPremium && styles.exportCardTitleLocked]}>PDF</Text>
+              <Text style={[styles.exportCardSub, !isPremium && styles.exportCardSubLocked]}>{isPremium ? t('last30Days') : t('premiumInsight')}</Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={async () => {
+              if (!isPremium) { router.push('/paywall'); return; }
+              setExporting(true);
+              try { await exportAsCsv(logs, language); }
+              catch (e: any) { Alert.alert('Export error', String(e?.message ?? e)); }
+              finally { setExporting(false); }
+            }}
+            style={[styles.exportCard, !isPremium && styles.exportCardLocked]}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.exportIconBox, !isPremium && styles.exportIconBoxLocked]}>
+              {exporting
+                ? <ActivityIndicator size={14} color={isPremium ? Colors.primary : Colors.textPrimary} />
+                : isPremium
+                  ? <Download size={14} color={Colors.primary} strokeWidth={2} />
+                  : <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 36, height: 36 }} />
+              }
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.exportCardTitle, !isPremium && styles.exportCardTitleLocked]}>CSV</Text>
+              <Text style={[styles.exportCardSub, !isPremium && styles.exportCardSubLocked]}>{isPremium ? t('last30Days') : t('premiumInsight')}</Text>
+            </View>
+          </TouchableOpacity>
         </Animated.View>
 
         {/* ── Month navigation ─────────── */}
@@ -163,12 +227,65 @@ export default function CalendarScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: Colors.background,
+    backgroundColor: 'transparent',
   },
   header: {
     paddingHorizontal: 24,
     paddingTop: 16,
     paddingBottom: 8,
+  },
+  exportRow: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 20,
+    marginBottom: 8,
+  },
+  exportCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: Colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+  },
+  exportIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: Colors.primary + '18',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exportIconBoxLocked: {
+    backgroundColor: 'transparent',
+  },
+  exportCardTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+    letterSpacing: -0.2,
+  },
+  exportCardTitleLocked: {
+    color: Colors.textPrimary,
+  },
+  exportCardSub: {
+    fontSize: 10,
+    color: Colors.textSecondary,
+    marginTop: 1,
+  },
+  exportCardSubLocked: {
+    color: '#D4B85A',
+    fontWeight: '600',
+  },
+  exportCardLocked: {
+    backgroundColor: '#C49A2E0A',
+    borderColor: '#C49A2E40',
+    borderWidth: 1,
+    opacity: 1,
   },
   screenTitle: {
     fontSize: 28,

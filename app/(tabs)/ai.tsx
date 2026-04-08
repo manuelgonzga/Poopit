@@ -6,14 +6,34 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
+  AppState,
+  Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Sparkles, X } from 'lucide-react-native';
+import { Sparkles, X, SendHorizonal } from 'lucide-react-native';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const logTodayIcon = require('../../assets/icons_finales/logtoday_icon.png');
+import BoxCatSprite from '@/components/dashboard/BoxCatSprite';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLogsStore } from '@/store/logsStore';
 import { Colors } from '@/constants/colors';
 import { showRewardedAd } from '@/utils/rewardedAd';
 import { useI18n } from '@/hooks/useI18n';
 import { useLanguageStore, LANGUAGE_META } from '@/store/languageStore';
+import { usePurchasesStore } from '@/store/purchasesStore';
+import { router } from 'expo-router';
+import { signal } from '@/utils/telemetry';
+
+const DAILY_LIMIT = 3;
+const PREMIUM_COOLDOWN_MS = 8_000;
+const getDateStr = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+};
+const dailyKey = () => `ai_q_${getDateStr()}`;
 
 const GEMINI_KEY = process.env.EXPO_PUBLIC_GEMINI_KEY ?? '';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_KEY}`;
@@ -104,7 +124,6 @@ function buildDataSummary(logs: ReturnType<typeof useLogsStore.getState>['logs']
     `Colour: most common is ${domColor ? COLOR_META[domColor[0]] ?? domColor[0] : 'unknown'} (${domColor ? Math.round((domColor[1] / total) * 100) : 0}%).`,
     `Effort: average ${avgEffort}/4. Most common: ${EFFORT_LABELS[domEffort]}.`,
     `Peak time: ${peakTime}.`,
-    `Gut score: ${score}/10.`,
     topTagsStr ? `Dietary triggers logged: ${topTagsStr}.` : '',
     topSymptomsStr ? `Symptoms reported: ${topSymptomsStr}.` : '',
     noteSamples ? `User notes samples: ${noteSamples}.` : '',
@@ -146,11 +165,9 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
 
   const FOLLOW_UPS = [
     { id: 'improve', label: t('followUp1') },
-    { id: 'foods',   label: t('followUp2') },
-    { id: 'effort',  label: t('followUp3') },
-    { id: 'colors',  label: t('followUp4') },
-    { id: 'timing',  label: t('followUp5') },
-    { id: 'risk',    label: t('followUp6') },
+    { id: 'foods', label: t('followUp2') },
+    { id: 'colors', label: t('followUp4') },
+    { id: 'risk', label: t('followUp6') },
   ];
   const [adPhase, setAdPhase] = useState<AdPhase>('gate');
   const [messages, setMessages] = useState<Message[]>([]);
@@ -159,16 +176,52 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
   const [error, setError] = useState('');
   const [noData, setNoData] = useState(false);
   const [askedIds, setAskedIds] = useState<Set<string>>(new Set());
+  const [adNotReady, setAdNotReady] = useState(false);
+  const [customInput, setCustomInput] = useState('');
+  const inputRef = useRef<TextInput>(null);
+  const [dailyCount, setDailyCount] = useState(0);
+  const [unlockDate, setUnlockDate] = useState('');
+  const lastMessageAt = useRef(0);
+  const isPremium = usePurchasesStore((s) => s.isPremium);
+
+  // Load today's question count from storage when chat unlocks
+  useEffect(() => {
+    if (adPhase !== 'unlocked') return;
+    AsyncStorage.getItem(dailyKey()).then((val) => {
+      setDailyCount(val ? parseInt(val, 10) : 0);
+    });
+  }, [adPhase]);
+
+  const consumeQuota = useCallback(async (): Promise<boolean> => {
+    if (isPremium) {
+      const now = Date.now();
+      if (now - lastMessageAt.current < PREMIUM_COOLDOWN_MS) return false;
+      lastMessageAt.current = now;
+      return true;
+    }
+    const stored = await AsyncStorage.getItem(dailyKey());
+    const current = stored ? parseInt(stored, 10) : 0;
+    if (current >= DAILY_LIMIT) { setDailyCount(current); return false; }
+    const next = current + 1;
+    await AsyncStorage.setItem(dailyKey(), String(next));
+    setDailyCount(next);
+    return true;
+  }, [isPremium]);
 
 
-  const buildPrompt = useCallback(() => {
+  const buildPrompt = useCallback((isFirstMessage = false) => {
     const logs = useLogsStore.getState().logs;
     const summary = buildDataSummary(logs);
     const lang = useLanguageStore.getState().language;
     const langName = LANGUAGE_META[lang]?.native || 'English';
+
+    const firstMessageInstruction = isFirstMessage
+      ? `\n\nThis is your first message of this session. Start with a short, warm, genuine greeting — appreciate that the user has been logging their data, make them feel seen and cared for. Then move into the analysis. Keep the greeting brief (1-2 sentences max), make it feel natural and affectionate, not scripted.`
+      : '';
+
     return {
       hasData: summary !== null,
-      systemPrompt: `You are a gut health advisor in the PoopIt app. Be warm, direct and concise. Plain text only — no markdown, no asterisks, no bullets. Max 3 short paragraphs. IMPORTANT: Always reply in ${langName} language.\n\nUser data:\n${summary ?? 'No data available.'}`,
+      systemPrompt: `You are Pip — a cat. Literally a cat, and proud of it. You live in this app and watch over your human. You understand gut health surprisingly well, but above all you care about your person feeling good and knowing someone is rooting for them. Your personality: warm, attentive, a little cheeky, genuinely affectionate. You show you care through noticing things, celebrating effort, and being honest without being harsh. Occasionally — not every message, just naturally when it fits — you slip in a cat reference: something you were napping on, your curiosity getting the better of you, the fact that you've been watching, etc. Keep these light and never forced. Plain text only, no markdown, no asterisks, no bullets. Max 3 short paragraphs. Never reference or assume the user's biological sex or gender. Never use the word "pancita" or any diminutive of belly/stomach — refer to gut, digestion, or intestinal health instead. IMPORTANT: Always reply in ${langName} language.${firstMessageInstruction}\n\nGUIDELINES:\n- Lead with the most meaningful thing you noticed in the data. Say it like it matters.\n- Stick to what the data shows. Never invent details about diet, exercise, hydration or sleep unless the user explicitly logged them. If you have no data on something, don't mention it.\n- Celebrate effort and small wins genuinely. When something looks off, frame it as something you'll figure out together — never blame or alarm.\n- End with one thing you're curious about — something specific they could log or notice in the next few days. Make it feel like something you personally want to know.\n\nUser data:\n${summary ?? 'No data available.'}`,
     };
   }, []);
 
@@ -185,7 +238,7 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
   }, []);
 
   const runAnalysis = useCallback(async () => {
-    const { hasData, systemPrompt } = buildPrompt();
+    const { hasData, systemPrompt } = buildPrompt(true);
     if (!hasData) { setNoData(true); return; }
     setNoData(false);
     setError('');
@@ -207,8 +260,24 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
 
   const handleFollowUp = useCallback(async (q: typeof FOLLOW_UPS[0]) => {
     if (followLoading || isAnalysing) return;
+    const allowed = await consumeQuota();
+    if (!allowed) return;
+    signal('AI.QuerySent', { type: 'followup', questionId: q.id });
     const { systemPrompt } = buildPrompt();
     setAskedIds((prev) => new Set([...prev, q.id]));
+
+    // Build history so Gemini doesn't repeat itself
+    const historyParts = messages
+      .filter((m) => m.type === 'ai-report' || m.type === 'ai-answer' || m.type === 'user-question')
+      .map((m) => {
+        if (m.type === 'user-question') return `User asked: ${(m as { type: 'user-question'; text: string }).text}`;
+        if (m.type === 'ai-report') return `Your initial report: ${(m as { type: 'ai-report'; text: string }).text}`;
+        return `Your previous answer: ${(m as { type: 'ai-answer'; text: string }).text}`;
+      });
+    const historyBlock = historyParts.length > 0
+      ? `\n\nConversation so far — do NOT repeat information already covered:\n${historyParts.join('\n\n')}`
+      : '';
+
     setFollowLoading(true);
     setMessages((prev) => [
       ...prev,
@@ -218,7 +287,7 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
     scrollDown();
     try {
       const text = await callGemini(
-        systemPrompt + '\n\nIMPORTANT: No greeting. Answer directly and concisely.',
+        systemPrompt + '\n\nIMPORTANT: No greeting. Answer directly and concisely.' + historyBlock,
         q.label
       );
       setMessages((prev) => {
@@ -235,13 +304,78 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
     scrollDown();
   }, [followLoading, isAnalysing, buildPrompt, scrollDown]);
 
-  // Run analysis once ad finishes
+  const handleCustomSend = useCallback(async () => {
+    const text = customInput.trim();
+    if (!text || followLoading || isAnalysing) return;
+    const allowed = await consumeQuota();
+    if (!allowed) return;
+    signal('AI.QuerySent', { type: 'custom' });
+    setCustomInput('');
+    inputRef.current?.blur();
+    const { systemPrompt } = buildPrompt();
+
+    const historyParts = messages
+      .filter((m) => m.type === 'ai-report' || m.type === 'ai-answer' || m.type === 'user-question')
+      .map((m) => {
+        if (m.type === 'user-question') return `User asked: ${(m as { type: 'user-question'; text: string }).text}`;
+        if (m.type === 'ai-report') return `Your initial report: ${(m as { type: 'ai-report'; text: string }).text}`;
+        return `Your previous answer: ${(m as { type: 'ai-answer'; text: string }).text}`;
+      });
+    const historyBlock = historyParts.length > 0
+      ? `\n\nConversation so far — do NOT repeat information already covered:\n${historyParts.join('\n\n')}`
+      : '';
+
+    setFollowLoading(true);
+    setMessages((prev) => [
+      ...prev,
+      { type: 'user-question', text },
+      { type: 'loading' },
+    ]);
+    scrollDown();
+    try {
+      const reply = await callGemini(
+        systemPrompt + '\n\nIMPORTANT: No greeting. Answer directly and concisely.' + historyBlock,
+        text
+      );
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.type !== 'loading');
+        return [...next, { type: 'ai-answer', text: reply }];
+      });
+    } catch {
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.type !== 'loading');
+        return [...next, { type: 'ai-answer', text: t('aiErrorGeneric') }];
+      });
+    }
+    setFollowLoading(false);
+    scrollDown();
+  }, [customInput, followLoading, isAnalysing, messages, buildPrompt, scrollDown, t]);
+
+  // Run analysis once ad finishes, record unlock date
   useEffect(() => {
-    if (adPhase === 'unlocked') runAnalysis();
+    if (adPhase === 'unlocked') {
+      setUnlockDate(getDateStr());
+      runAnalysis();
+    }
   }, [adPhase]);
 
+  // Reset to gate at midnight (interval + AppState foreground check)
+  useEffect(() => {
+    if (adPhase !== 'unlocked' || !unlockDate) return;
+    const check = () => {
+      if (getDateStr() !== unlockDate) resetToGate();
+    };
+    const interval = setInterval(check, 60_000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') check();
+    });
+    return () => { clearInterval(interval); sub.remove(); };
+  }, [adPhase, unlockDate, resetToGate]);
+
   const hasReport = messages.some((m) => m.type === 'ai-report');
-  const canAskFollowUp = hasReport && !followLoading && !isAnalysing;
+  const quotaExhausted = !isPremium && dailyCount >= DAILY_LIMIT;
+  const questionsLeft = DAILY_LIMIT - dailyCount;
+  const canAskFollowUp = hasReport && !followLoading && !isAnalysing && !quotaExhausted;
   const remainingFollowUps = FOLLOW_UPS.filter((q) => !askedIds.has(q.id));
 
   // ── Ad gate ──────────────────────────────────────────────────────────────
@@ -249,33 +383,75 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
     return (
       <View style={[styles.root, styles.gateRoot, { paddingTop: insets.top }]}>
         <View style={styles.orb}>
-          <Sparkles size={32} color={Colors.primary} strokeWidth={1.4} />
+          <Image source={logTodayIcon} style={{ width: 54, height: 54 }} resizeMode="contain" />
         </View>
         <Text style={styles.gateTitle}>{t('aiTitle')}</Text>
-        <Text style={styles.gateSub}>{t('aiSub')}</Text>
+        <Text style={styles.gateSub}>
+          {isPremium
+            ? "Get a personalized, AI-driven assessment based on your recent data."
+            : t('aiSub')}
+        </Text>
+        {adNotReady && (
+          <Text style={styles.adNotReadyText}>{t('adNotReady')}</Text>
+        )}
         <TouchableOpacity
           style={[styles.watchBtn, !canUnlock && { opacity: 0.4 }]}
           onPress={async () => {
             if (!canUnlock) return;
+            if (isPremium) { setAdPhase('unlocked'); return; }
+            setAdNotReady(false);
             const rewarded = await showRewardedAd();
             if (rewarded) setAdPhase('unlocked');
+            else setAdNotReady(true);
           }}
           activeOpacity={canUnlock ? 0.8 : 1}
         >
           <Text style={styles.watchBtnText}>
-            {canUnlock ? t('watchAd') : t('notEnoughDataSub')}
+            {canUnlock ? (isPremium ? t('aiTitle') : t('watchAd')) : t('notEnoughDataSub')}
           </Text>
         </TouchableOpacity>
+
+        {!isPremium && canUnlock && (
+          <>
+            <Text style={{ fontSize: 13, color: Colors.textTertiary, marginVertical: 2 }}>— or —</Text>
+            <TouchableOpacity
+              style={{
+                alignSelf: 'stretch',
+                backgroundColor: '#C49A2E0A',
+                borderRadius: 16,
+                borderWidth: 1.5,
+                borderColor: '#C49A2E40',
+                paddingVertical: 15,
+                paddingHorizontal: 20,
+                alignItems: 'center',
+                flexDirection: 'row',
+                justifyContent: 'center',
+                gap: 8
+              }}
+              onPress={() => router.push('/paywall')}
+              activeOpacity={0.7}
+            >
+              <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 32, height: 32 }} />
+              <Text style={{ fontSize: 14, fontWeight: '700', color: Colors.primary, letterSpacing: -0.1 }}>
+                {t('premiumUnlimited')}
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
       </View>
     );
   }
 
   // ── Chat view ─────────────────────────────────────────────────────────────
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
+    <KeyboardAvoidingView
+      style={[styles.root, { paddingTop: insets.top }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={0}
+    >
       <View style={styles.header}>
         <View style={styles.aiDot}>
-          <Sparkles size={14} color={Colors.primary} strokeWidth={1.8} />
+          <Image source={logTodayIcon} style={{ width: 36, height: 36 }} resizeMode="contain" />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={styles.screenTitle}>{t('aiInsights')}</Text>
@@ -317,9 +493,8 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
               <View key={i} style={styles.aiMsgWrap}>
                 <View style={styles.aiMsgHeader}>
                   <View style={styles.aiAvatar}>
-                    <Sparkles size={10} color={Colors.primary} strokeWidth={2} />
+                    <BoxCatSprite size={40} />
                   </View>
-                  <Text style={styles.aiSender}>{t('aiInsights')}</Text>
                 </View>
                 <View style={styles.loadingBubble}>
                   <ActivityIndicator size="small" color={Colors.textTertiary} />
@@ -340,12 +515,9 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
             <View key={i} style={styles.aiMsgWrap}>
               <View style={styles.aiMsgHeader}>
                 <View style={styles.aiAvatar}>
-                  <Sparkles size={10} color={Colors.primary} strokeWidth={2} />
+                  <BoxCatSprite size={40} />
                 </View>
-                <Text style={styles.aiSender}>{t('aiInsights')}</Text>
-                {msg.type === 'ai-report' && (
-                  <Text style={styles.aiBubbleTag}>{t('aiReportTag')}</Text>
-                )}
+                
               </View>
               <View style={[styles.aiBubble, msg.type === 'ai-report' && styles.aiBubbleReport]}>
                 <Text style={styles.aiBubbleText}>{msg.text}</Text>
@@ -372,13 +544,64 @@ export default function AIScreen(_props: { isFocused?: boolean }) {
           </View>
         )}
       </ScrollView>
-    </View>
+
+      {/* Daily quota indicator */}
+      {adPhase === 'unlocked' && hasReport && !isPremium && (
+        <View style={styles.quotaBar}>
+          <View style={styles.quotaDots}>
+            {Array.from({ length: DAILY_LIMIT }).map((_, i) => (
+              <View
+                key={i}
+                style={[styles.quotaDot, i < dailyCount ? styles.quotaDotUsed : styles.quotaDotFree]}
+              />
+            ))}
+          </View>
+          {quotaExhausted ? (
+            <TouchableOpacity
+              onPress={() => router.push('/paywall')}
+              activeOpacity={0.7}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+            >
+              <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 22, height: 22 }} />
+              <Text style={{ fontSize: 11, color: '#C49A2E', fontWeight: '600' }}>{t('premiumGetUnlimited')}</Text>
+            </TouchableOpacity>
+          ) : (
+            <Text style={styles.quotaText}>{t('questionsLeft', questionsLeft)}</Text>
+          )}
+        </View>
+      )}
+
+      {/* Custom input bar */}
+      {adPhase === 'unlocked' && hasReport && (
+        <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+          <TextInput
+            ref={inputRef}
+            style={[styles.inputField, quotaExhausted && { opacity: 0.4 }]}
+            value={customInput}
+            onChangeText={setCustomInput}
+            placeholder={quotaExhausted ? t('questionsExhausted') : t('askPlaceholder')}
+            placeholderTextColor={Colors.textTertiary}
+            returnKeyType="send"
+            onSubmitEditing={handleCustomSend}
+            editable={!followLoading && !isAnalysing && !quotaExhausted}
+          />
+          <TouchableOpacity
+            style={[styles.sendBtn, (!customInput.trim() || followLoading || isAnalysing || quotaExhausted) && { opacity: 0.35 }]}
+            onPress={handleCustomSend}
+            activeOpacity={0.7}
+            disabled={!customInput.trim() || followLoading || isAnalysing || quotaExhausted}
+          >
+            <SendHorizonal size={18} color={Colors.primary} strokeWidth={2} />
+          </TouchableOpacity>
+        </View>
+      )}
+    </KeyboardAvoidingView>
   );
 }
 
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: Colors.background },
+  root: { flex: 1, backgroundColor: 'transparent' },
 
   // Gate
   gateRoot: { alignItems: 'center', justifyContent: 'center', gap: 16, paddingHorizontal: 32 },
@@ -386,17 +609,21 @@ const styles = StyleSheet.create({
   gateSub: {
     fontSize: 14, color: Colors.textSecondary, textAlign: 'center', lineHeight: 21,
   },
+  adNotReadyText: {
+    fontSize: 13, color: Colors.warning, textAlign: 'center', lineHeight: 19,
+  },
   watchBtn: {
     marginTop: 8,
     alignSelf: 'stretch',
-    backgroundColor: 'transparent',
-    borderRadius: 50,
+    backgroundColor: Colors.background,
+    borderRadius: 16,
     borderWidth: 1.5,
     borderColor: Colors.primary,
     paddingVertical: 15,
+    paddingHorizontal: 20,
     alignItems: 'center',
   },
-  watchBtnText: { fontSize: 15, fontWeight: '600', color: Colors.textPrimary, letterSpacing: -0.1 },
+  watchBtnText: { fontSize: 14, fontWeight: '600', color: Colors.textPrimary, letterSpacing: -0.1, textAlign: 'center' },
 
   // Chat header
   header: {
@@ -413,7 +640,7 @@ const styles = StyleSheet.create({
   screenTitle: { fontSize: 16, fontWeight: '700', color: Colors.textPrimary, letterSpacing: -0.3 },
   screenSubtitle: { fontSize: 11, color: Colors.textTertiary },
   closeBtn: {
-    width: 32, height: 32, borderRadius: 16,
+    width: 40, height: 40, borderRadius: 20,
     backgroundColor: Colors.surface,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1, borderColor: Colors.primary,
@@ -452,29 +679,29 @@ const styles = StyleSheet.create({
 
   // AI message
   aiMsgWrap: { marginBottom: 14, marginRight: 48 },
-  aiMsgHeader: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 6 },
+  aiMsgHeader: { flexDirection: 'row', alignItems: 'flex-end', gap: 7, marginBottom: -8, marginLeft: 12, zIndex: 2 },
   aiAvatar: {
-    width: 24, height: 24, borderRadius: 12,
-    backgroundColor: Colors.primary + '12',
+    width: 40, height: 40, borderRadius: 20,
+    
     alignItems: 'center', justifyContent: 'center',
   },
   aiSender: { flex: 1, fontSize: 12, fontWeight: '600', color: Colors.primary },
   aiBubbleTag: {
-    fontSize: 10, fontWeight: '500', color: Colors.textTertiary,
-    backgroundColor: Colors.surface,
-    borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2,
-    borderWidth: 1, borderColor: Colors.primary,
-  },
+      fontSize: 10, fontWeight: '500', color: Colors.textTertiary,
+      backgroundColor: Colors.surface,
+      borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2,
+      borderWidth: 1, borderColor: Colors.primary, marginBottom: 8,
+    },
   aiBubble: {
-    marginLeft: 31,
+    marginLeft: 0,
     backgroundColor: Colors.surfaceElevated,
-    borderRadius: 16, borderTopLeftRadius: 4,
+    borderRadius: 16, borderTopLeftRadius: 16,
     borderWidth: 1, borderColor: Colors.border,
-    paddingHorizontal: 14, paddingVertical: 12,
+    paddingHorizontal: 14, paddingTop: 24, paddingBottom: 12,
   },
   aiBubbleReport: { borderColor: Colors.border },
   loadingBubble: {
-    marginLeft: 31, paddingHorizontal: 14, paddingVertical: 12,
+    marginLeft: 0, paddingHorizontal: 14, paddingTop: 24, paddingBottom: 12,
     backgroundColor: Colors.surfaceElevated,
     borderRadius: 16, borderWidth: 1, borderColor: Colors.border,
     alignSelf: 'flex-start',
@@ -504,4 +731,43 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13, paddingVertical: 7,
   },
   followPillText: { fontSize: 12, fontWeight: '500', color: Colors.textSecondary },
+
+  // Quota indicator
+  quotaBar: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 8, paddingVertical: 6, paddingHorizontal: 16,
+    backgroundColor: Colors.background,
+  },
+  quotaDots: { flexDirection: 'row', gap: 5 },
+  quotaDot: { width: 7, height: 7, borderRadius: 4 },
+  quotaDotFree: { backgroundColor: Colors.primary + '30', borderWidth: 1, borderColor: Colors.primary + '60' },
+  quotaDotUsed: { backgroundColor: Colors.primary },
+  quotaText: { fontSize: 11, color: Colors.textTertiary },
+  quotaTextExhausted: { color: Colors.warning },
+
+  // Custom input bar
+  inputBar: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    paddingHorizontal: 16, paddingTop: 10,
+    borderTopWidth: 1, borderTopColor: Colors.borderLight,
+    backgroundColor: Colors.background,
+  },
+  inputField: {
+    flex: 1,
+    backgroundColor: Colors.surface,
+    borderRadius: 22, borderWidth: 1, borderColor: Colors.border,
+    paddingHorizontal: 16, paddingVertical: 10,
+    fontSize: 14, color: Colors.textPrimary,
+  },
+  sendBtn: {
+    width: 40, height: 40, borderRadius: 20,
+    backgroundColor: Colors.surface,
+    borderWidth: 1, borderColor: Colors.primary,
+    alignItems: 'center', justifyContent: 'center',
+  },
 });
+
+
+
+
+

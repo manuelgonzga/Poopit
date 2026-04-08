@@ -10,14 +10,9 @@ import {
   Pressable,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
-import * as Haptics from 'expo-haptics';
 import Animated, {
   FadeIn,
   FadeInDown,
-  useSharedValue,
-  useAnimatedStyle,
-  withSpring,
 } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { format } from 'date-fns';
@@ -27,6 +22,7 @@ import { useI18n } from '@/hooks/useI18n';
 import WeekRings from '@/components/dashboard/WeekRings';
 import CycleDial from '@/components/dashboard/CycleDial';
 import RecentTimeline from '@/components/dashboard/RecentTimeline';
+import CatSprite from '@/components/dashboard/CatSprite';
 
 export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
@@ -36,19 +32,6 @@ export default function DashboardScreen() {
   const [infoVisible, setInfoVisible] = useState(false);
 
   const todayLogs = getTodayLogs();
-
-  const fabScale = useSharedValue(1);
-  const fabStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: fabScale.value }],
-  }));
-
-  const handleLog = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    fabScale.value = withSpring(0.88, { damping: 10 }, () => {
-      fabScale.value = withSpring(1, { damping: 12 });
-    });
-    router.push('/log');
-  }, []);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -80,18 +63,10 @@ export default function DashboardScreen() {
           <CycleDial />
         </Animated.View>
 
-        {/* ── CTA Button ─────────────────────────── */}
-        <Animated.View entering={FadeInDown.delay(160).duration(500)} style={styles.ctaRow}>
-          <Animated.View style={fabStyle}>
-            <TouchableOpacity
-              onPress={handleLog}
-              style={styles.ctaButton}
-              activeOpacity={0.88}
-            >
-              <Text style={styles.ctaText}>{t('logToday')}</Text>
-            </TouchableOpacity>
-          </Animated.View>
-        </Animated.View>
+        {/* ── Cat ────────────────────────────────── */}
+        <View style={styles.catRow}>
+          <CatSprite />
+        </View>
 
         {/* ── This Week ──────────────────────────── */}
         <Animated.View entering={FadeInDown.delay(240).duration(500)} style={styles.weekSection}>
@@ -121,20 +96,20 @@ function MiniRing({ filled, dashed, label }: { filled?: boolean; dashed?: boolea
         {filled ? (
           // Today: glow + filled dot
           <>
-            <Circle cx={size/2} cy={size/2} r={13} fill={Colors.primary + '1A'} />
-            <Circle cx={size/2} cy={size/2} r={8}  fill={Colors.primary + '30'} />
-            <Circle cx={size/2} cy={size/2} r={6}  fill={Colors.primary} />
+            <Circle cx={size / 2} cy={size / 2} r={13} fill={Colors.primary + '1A'} />
+            <Circle cx={size / 2} cy={size / 2} r={8} fill={Colors.primary + '30'} />
+            <Circle cx={size / 2} cy={size / 2} r={6} fill={Colors.primary} />
           </>
         ) : dashed ? (
           // Predicted: dashed ring around dot + faint dot
           <>
-            <Circle cx={size/2} cy={size/2} r={8}
+            <Circle cx={size / 2} cy={size / 2} r={8}
               stroke={Colors.borderDot} strokeWidth={1} fill="none" strokeDasharray="2 2" />
-            <Circle cx={size/2} cy={size/2} r={3} fill={Colors.textTertiary} opacity={0.35} />
+            <Circle cx={size / 2} cy={size / 2} r={3} fill={Colors.textTertiary} opacity={0.35} />
           </>
         ) : (
           // Past day without log: faint dot
-          <Circle cx={size/2} cy={size/2} r={3} fill={Colors.borderDot} opacity={0.7} />
+          <Circle cx={size / 2} cy={size / 2} r={3} fill={Colors.borderDot} opacity={0.7} />
         )}
       </Svg>
       <Text style={styles.exampleLabel}>{label}</Text>
@@ -146,7 +121,7 @@ function RingInfoModal({ visible, onClose, t }: { visible: boolean; onClose: () 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => {}}>
+        <Pressable style={styles.sheet} onPress={() => { }}>
           {/* Handle */}
           <View style={styles.handle} />
 
@@ -226,7 +201,7 @@ function DotIcon({ filled, dashed }: { filled?: boolean; dashed?: boolean }) {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: Colors.background,
+    backgroundColor: 'transparent',
   },
   scroll: {
     paddingBottom: 40,
@@ -250,6 +225,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: Colors.primary,
+    backgroundColor: Colors.background,
     textAlign: 'center',
     lineHeight: 21,
     overflow: 'hidden',
@@ -267,32 +243,17 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 
-  // CTA
-  ctaRow: {
-    alignItems: 'center',
-    marginTop: 16,
-    marginBottom: 32,
-  },
-  ctaButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'transparent',
-    borderWidth: 1.5,
-    borderColor: Colors.primary,
-    paddingHorizontal: 32,
-    paddingVertical: 14,
-    borderRadius: 50,
-  },
-  ctaText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: Colors.primary,
-    letterSpacing: -0.1,
+  catRow: {
+    alignItems: 'flex-end',
+    paddingRight: 36,
+    marginTop: 24, // Añade separación extra
+    marginBottom: -6,
+    zIndex: 2,
   },
 
   // Week
   weekSection: {
+    zIndex: 1,
     marginHorizontal: 20,
     borderRadius: 14,
     backgroundColor: Colors.surfaceElevated,

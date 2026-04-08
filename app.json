@@ -4,13 +4,16 @@
     "slug": "poopit",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/icons_finales/appstore.png",
     "scheme": "popit",
     "userInterfaceStyle": "light",
     "splash": {
-      "image": "./assets/splash.png",
+      "image": "./assets/icons_finales/appstore.png",
       "resizeMode": "contain",
       "backgroundColor": "#FAF8F5"
+    },
+    "web": {
+      "favicon": "./assets/icons_finales/appstore.png"
     },
     "ios": {
       "supportsTablet": false,
@@ -18,7 +21,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
+        "foregroundImage": "./assets/icons_finales/adaptive-icon.png",
         "backgroundColor": "#FAF8F5"
       },
       "package": "com.popit.app"
@@ -28,15 +31,30 @@
       "expo-font",
       "expo-asset",
       [
+        "expo-notifications",
+        {
+          "icon": "./assets/icons_finales/appstore.png",
+          "color": "#C4785A",
+          "sounds": []
+        }
+      ],
+      [
         "react-native-google-mobile-ads",
         {
           "androidAppId": "ca-app-pub-2998281942732349~3537079110",
           "iosAppId": "ca-app-pub-2998281942732349~3537079110"
         }
-      ]
+      ],
+      "expo-localization"
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "8c7a88dc-3536-411d-83f7-efaeb2309ef2"
+      }
     }
   }
 }

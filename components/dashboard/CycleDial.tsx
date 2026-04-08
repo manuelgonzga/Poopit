@@ -1,15 +1,11 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, useWindowDimensions } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { getDaysInMonth, getDate, format } from 'date-fns';
 import { useLogsStore } from '@/store/logsStore';
 import { Colors } from '@/constants/colors';
 import { useI18n } from '@/hooks/useI18n';
 import { TranslationKeys } from '@/constants/i18n';
-
-const DIAL_SIZE = 290;
-const CENTER = DIAL_SIZE / 2;
-const RING_RADIUS = 120;
 
 interface Prediction {
   label: string;
@@ -56,14 +52,22 @@ function computePrediction(logs: ReturnType<typeof useLogsStore.getState>['logs'
   } else if (timeUntilNext < 60 * 60 * 1000) {
     label = `${Math.round(timeUntilNext / 60000)}m`;
     sublabel = t('expectedVerySoon');
-  } else if (timeUntilNext < 24 * 60 * 60 * 1000) {
-    label = `~${Math.round(timeUntilNext / (60 * 60 * 1000))}h`;
-    sublabel = t('expectedToday');
   } else {
-    const days = Math.floor(timeUntilNext / (24 * 60 * 60 * 1000));
-    const hrs = Math.round((timeUntilNext % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
-    label = days === 1 ? `~${hrs}h` : `~${days}d`;
-    sublabel = days === 1 ? t('expectedTomorrow') : t('inAboutDays', days);
+    const todayStr = new Date().toDateString();
+    const tomorrowStr = new Date(Date.now() + 24 * 60 * 60 * 1000).toDateString();
+    const nextStr = new Date(nextExpected).toDateString();
+    const hrs = Math.round(timeUntilNext / (60 * 60 * 1000));
+    if (nextStr === todayStr) {
+      label = `~${hrs}h`;
+      sublabel = t('expectedToday');
+    } else if (nextStr === tomorrowStr) {
+      label = `~${hrs}h`;
+      sublabel = t('expectedTomorrow');
+    } else {
+      const days = Math.floor(timeUntilNext / (24 * 60 * 60 * 1000));
+      label = `~${days}d`;
+      sublabel = t('inAboutDays', days);
+    }
   }
 
   return { label, sublabel, avgHours, predictedDay };
@@ -73,6 +77,12 @@ export default function CycleDial() {
   const { t } = useI18n();
   const getLogsForDate = useLogsStore((s) => s.getLogsForDate);
   const allLogs = useLogsStore((s) => s.logs);
+  const { width } = useWindowDimensions();
+
+  // Responsive sizing based on screen width
+  const DIAL_SIZE = Math.min(width * 0.78, 350); 
+  const CENTER = DIAL_SIZE / 2;
+  const RING_RADIUS = CENTER - 25;
 
   const today = new Date();
   const todayDay = getDate(today);
@@ -99,12 +109,23 @@ export default function CycleDial() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.dialWrapper}>
+      <View style={[styles.dialWrapper, { width: DIAL_SIZE, height: DIAL_SIZE }]}>
         <Svg width={DIAL_SIZE} height={DIAL_SIZE}>
-          {/* Thin guide ring */}
+          {/* Base thick track */}
           <Circle
             cx={CENTER} cy={CENTER} r={RING_RADIUS}
-            stroke={Colors.border} strokeWidth={0.5} fill="none"
+            stroke={Colors.primary} strokeWidth={8} strokeOpacity={0.05} fill="none"
+          />
+          {/* Inner dashed detail */}
+          <Circle
+            cx={CENTER} cy={CENTER} r={RING_RADIUS - 16}
+            stroke={Colors.primary} strokeWidth={1.5} strokeOpacity={0.08} fill="none"
+            strokeDasharray="4 8"
+          />
+          {/* Outer subtle boundary */}
+          <Circle
+            cx={CENTER} cy={CENTER} r={RING_RADIUS + 12}
+            stroke={Colors.primary} strokeWidth={1} strokeOpacity={0.03} fill="none"
           />
 
           {/* Day nodes */}
@@ -117,9 +138,9 @@ export default function CycleDial() {
             if (isToday) {
               return (
                 <React.Fragment key={day}>
-                  <Circle cx={x} cy={y} r={13} fill={todayNodeColor + '1A'} />
-                  <Circle cx={x} cy={y} r={8}  fill={todayNodeColor + '30'} />
-                  <Circle cx={x} cy={y} r={6}  fill={todayNodeColor} />
+                  <Circle cx={x} cy={y} r={16} fill={todayNodeColor + '15'} />
+                  <Circle cx={x} cy={y} r={10} fill={todayNodeColor + '30'} />
+                  <Circle cx={x} cy={y} r={7}  fill={todayNodeColor} />
                 </React.Fragment>
               );
             }
@@ -129,16 +150,16 @@ export default function CycleDial() {
                 {/* Subtle predicted-day ring */}
                 {isPredicted && (
                   <Circle
-                    cx={x} cy={y} r={7.5}
-                    stroke={Colors.borderDot} strokeWidth={1}
-                    fill="none" strokeDasharray="2 2"
+                    cx={x} cy={y} r={9}
+                    stroke={Colors.borderDot} strokeWidth={1.5}
+                    fill="none" strokeDasharray="3 3"
                   />
                 )}
                 {hasLogs
-                  ? <Circle cx={x} cy={y} r={4.5} fill={Colors.primary} opacity={0.85} />
+                  ? <Circle cx={x} cy={y} r={5.5} fill={Colors.primary} opacity={0.9} />
                   : isPast
-                  ? <Circle cx={x} cy={y} r={3}   fill={Colors.borderDot} opacity={0.7} />
-                  : <Circle cx={x} cy={y} r={isPredicted ? 3 : 2} fill={Colors.textTertiary} opacity={isPredicted ? 0.35 : 0.18} />
+                  ? <Circle cx={x} cy={y} r={3.5} fill={Colors.borderDot} opacity={0.8} />
+                  : <Circle cx={x} cy={y} r={isPredicted ? 3.5 : 2.5} fill={Colors.textTertiary} opacity={isPredicted ? 0.4 : 0.2} />
                 }
               </React.Fragment>
             );
@@ -146,7 +167,7 @@ export default function CycleDial() {
         </Svg>
 
         {/* Center content */}
-        <View style={styles.center} pointerEvents="none">
+        <View style={[styles.center, { width: (RING_RADIUS - 18) * 2 }]} pointerEvents="none">
           <Text style={styles.topLabel}>{t('nextVisit')}</Text>
 
           {prediction ? (
@@ -172,8 +193,6 @@ export default function CycleDial() {
 const styles = StyleSheet.create({
   container: { alignItems: 'center' },
   dialWrapper: {
-    width: DIAL_SIZE,
-    height: DIAL_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -181,7 +200,6 @@ const styles = StyleSheet.create({
   center: {
     position: 'absolute',
     alignItems: 'center',
-    width: (RING_RADIUS - 18) * 2,
   },
   topLabel: {
     fontSize: 9,

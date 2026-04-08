@@ -11,6 +11,7 @@ import {
   Alert,
   Modal,
   Pressable,
+  Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -29,6 +30,7 @@ import { useLogsStore } from '@/store/logsStore';
 import { Colors } from '@/constants/colors';
 import { showInterstitialAd } from '@/utils/interstitialAd';
 import { useI18n } from '@/hooks/useI18n';
+import { usePurchasesStore } from '@/store/purchasesStore';
 import BristolSelector from '@/components/log/BristolSelector';
 import ColorPicker from '@/components/log/ColorPicker';
 import EffortSelector from '@/components/log/EffortSelector';
@@ -40,6 +42,7 @@ export default function LogScreen() {
   const insets = useSafeAreaInsets();
   const { t, formatDate } = useI18n();
   const addLog = useLogsStore((s) => s.addLog);
+  const isPremium = usePurchasesStore((s) => s.isPremium);
 
   const getAlarmingAlert = (
     bristol: BristolType,
@@ -66,6 +69,8 @@ export default function LogScreen() {
   const [showTimePicker, setShowTimePicker] = useState(false);
   const [saving, setSaving] = useState(false);
   const [warning, setWarning] = useState<{ title: string; body: string; color: string } | null>(null);
+  const [showGutUpsell, setShowGutUpsell] = useState(false);
+  const logs = useLogsStore((s) => s.logs);
 
   const canSave = bristolType !== null && color !== null && quantity !== null && effort !== null;
 
@@ -104,13 +109,19 @@ export default function LogScreen() {
       notes: notes.trim() || undefined,
     }, logDate.getTime());
 
-    await showInterstitialAd();
+    if (!isPremium) await showInterstitialAd();
 
     const alert = getAlarmingAlert(bristolType!, color!, effort);
     if (alert) {
       setWarning(alert);
     } else {
-      router.back();
+      // Show gut upsell every 5th log for non-premium users
+      const newCount = logs.length + 1;
+      if (!isPremium && newCount % 5 === 0) {
+        setShowGutUpsell(true);
+      } else {
+        router.back();
+      }
     }
   };
 
@@ -359,6 +370,39 @@ export default function LogScreen() {
               activeOpacity={0.8}
             >
               <Text style={[warnStyles.btnText, { color: warning?.color ?? Colors.primary }]}>{t('understood')}</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* 💩 Gut Upsell Modal — every 5th log */}
+      <Modal visible={showGutUpsell} transparent animationType="fade" onRequestClose={() => { setShowGutUpsell(false); router.back(); }}>
+        <Pressable style={warnStyles.backdrop} onPress={() => { setShowGutUpsell(false); router.back(); }}>
+          <Pressable style={[warnStyles.sheet, { paddingBottom: 48 }]} onPress={() => {}}>
+            <View style={warnStyles.handle} />
+            <View style={[warnStyles.iconRow, { marginBottom: 10 }]}>
+              <Image
+                source={require('../assets/icons_finales/appstore.png')}
+                style={{ width: 96, height: 96, borderRadius: 22 }}
+              />
+            </View>
+            <Text style={[warnStyles.title, { fontSize: 20 }]}>{t('gutUpsellTitle')}</Text>
+            <Text style={[warnStyles.body, { marginBottom: 20 }]}>{t('gutUpsellBody', logs.length)}</Text>
+            <TouchableOpacity
+              style={[warnStyles.btn, { backgroundColor: '#C49A2E', borderColor: '#C49A2E', marginBottom: 12 }]}
+              onPress={() => { setShowGutUpsell(false); router.back(); setTimeout(() => router.push('/paywall'), 300); }}
+              activeOpacity={0.85}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 30, height: 30 }} />
+                <Text style={[warnStyles.btnText, { color: '#FDF7F2' }]}>{t('premiumUpgrade')}</Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => { setShowGutUpsell(false); router.back(); }}
+              activeOpacity={0.7}
+            >
+              <Text style={{ textAlign: 'center', fontSize: 13, color: Colors.textTertiary, paddingVertical: 8 }}>{t('cancel')}</Text>
             </TouchableOpacity>
           </Pressable>
         </Pressable>

@@ -5,9 +5,14 @@ import {
   ScrollView,
   StyleSheet,
   TouchableOpacity,
+  Switch,
   Alert,
   Modal,
   Share,
+  Linking,
+  Platform,
+  Image,
+  DevSettings,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
@@ -21,32 +26,40 @@ import {
   Share2,
 } from 'lucide-react-native';
 import { format, subDays, eachDayOfInterval } from 'date-fns';
+import { router } from 'expo-router';
+import RevenueCatUI from 'react-native-purchases-ui';
 import { useLogsStore } from '@/store/logsStore';
+import { usePurchasesStore } from '@/store/purchasesStore';
+import { restorePurchases } from '@/utils/purchases';
 import { Colors } from '@/constants/colors';
 import { BRISTOL_SCALE, BristolTier } from '@/constants/bristol';
 import { useLanguageStore, LANGUAGE_META, Language } from '@/store/languageStore';
+import { useNotificationStore } from '@/store/notificationStore';
+import { requestNotificationPermission, cancelRhythmNotification } from '@/utils/notifications';
 import { useI18n } from '@/hooks/useI18n';
 import { TranslationKeys } from '@/constants/i18n';
-import { Globe, FlaskConical } from 'lucide-react-native';
+import { Globe, FlaskConical, Mail, Star, LayoutGrid, Bell, Settings2, PlayCircle, RefreshCw } from 'lucide-react-native';
 import Constants from 'expo-constants';
+import Onboarding from '@/components/Onboarding';
+import { usePipStore } from '@/store/pipStore';
 
 const IS_EXPO_GO = Constants.appOwnership === 'expo';
 
 const TIER_COLORS: Record<BristolTier, string> = {
-  gold:        '#A0724E',
-  acceptable:  '#C49A2E',
+  gold: '#A0724E',
+  acceptable: '#C49A2E',
   problematic: '#C4401E',
-  worst:       '#8C1A14',
+  worst: '#8C1A14',
 };
 
 const COLOR_META: Record<string, { label: string; color: string }> = {
-  'brown':       { label: 'Brown',       color: '#C4785A' },
-  'dark-brown':  { label: 'Dark brown',  color: '#7A4E35' },
+  'brown': { label: 'Brown', color: '#C4785A' },
+  'dark-brown': { label: 'Dark brown', color: '#7A4E35' },
   'light-brown': { label: 'Light brown', color: '#D4A07A' },
-  'yellow':      { label: 'Yellow',      color: '#D4B85A' },
-  'green':       { label: 'Green',       color: '#7A9E7E' },
-  'red':         { label: 'Red',         color: '#C45A5A' },
-  'black':       { label: 'Black',       color: '#3A3A3A' },
+  'yellow': { label: 'Yellow', color: '#D4B85A' },
+  'green': { label: 'Green', color: '#7A9E7E' },
+  'red': { label: 'Red', color: '#C45A5A' },
+  'black': { label: 'Black', color: '#3A3A3A' },
 };
 
 const BRISTOL_SCORES: Record<number, number> = { 1: 2.5, 2: 5.5, 3: 8.5, 4: 10, 5: 8, 6: 5, 7: 2 };
@@ -68,14 +81,63 @@ const SYM_MAP: Record<string, TranslationKeys> = {
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
-  const { logs } = useLogsStore();
+  const { logs, clearAllLogs } = useLogsStore();
+  const startIntro = usePipStore((s) => s.startIntro);
   const [showBristol, setShowBristol] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [showLanguage, setShowLanguage] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [expandedType, setExpandedType] = useState<number | null>(null);
   const [showReport, setShowReport] = useState(false);
+  const [showMoreApps, setShowMoreApps] = useState(false);
+  const [versionClickCount, setVersionClickCount] = useState(0);
   const { t, formatDate } = useI18n();
   const language = useLanguageStore((s) => s.language);
+  const notifEnabled = useNotificationStore((s) => s.enabled);
+  const setNotifEnabled = useNotificationStore((s) => s.setEnabled);
+  const isPremium = usePurchasesStore((s) => s.isPremium);
+  const setPremium = usePurchasesStore((s) => s.setPremium);
+  const refreshPurchases = usePurchasesStore((s) => s.refresh);
+
+  const handleOpenPaywall = () => router.push('/paywall');
+
+  const handleCustomerCenter = async () => {
+    try {
+      const url = Platform.OS === 'ios'
+        ? 'https://apps.apple.com/account/subscriptions'
+        : 'https://play.google.com/store/account/subscriptions';
+      const supported = await Linking.canOpenURL(url);
+      if (supported) {
+        await Linking.openURL(url);
+      } else {
+        Alert.alert('Error', 'Unable to open subscription management.');
+      }
+    } catch (e) {
+      console.warn('Customer center error', e);
+    }
+  };
+
+  const handleRestorePurchases = async () => {
+    try {
+      await restorePurchases();
+      await refreshPurchases();
+    } catch {
+      Alert.alert('', 'No purchases found to restore.');
+    }
+  };
+
+  const handleNotifToggle = async (value: boolean) => {
+    if (value) {
+      const granted = await requestNotificationPermission();
+      if (!granted) {
+        Alert.alert('', t('notifPermDenied'));
+        return;
+      }
+    } else {
+      await cancelRhythmNotification();
+    }
+    await setNotifEnabled(value);
+  };
   const setLanguage = useLanguageStore((s) => s.setLanguage);
 
   // ── Report data ────────────────────────────────────────────────────────────
@@ -86,12 +148,12 @@ export default function SettingsScreen() {
     if (total === 0) return null;
 
     const dateFrom = formatDate(subDays(new Date(), 29), 'MMM d');
-    const dateTo   = formatDate(new Date(), 'MMM d, yyyy');
+    const dateTo = formatDate(new Date(), 'MMM d, yyyy');
 
     // Active days
     const uniqueDays = new Set(recent.map((l) => format(new Date(l.timestamp), 'yyyy-MM-dd')));
     const activeDays = uniqueDays.size;
-    const avgPerDay  = (total / 30).toFixed(1);
+    const avgPerDay = (total / 30).toFixed(1);
 
     // Best streak
     const allDays = eachDayOfInterval({ start: subDays(new Date(), 29), end: new Date() });
@@ -103,7 +165,7 @@ export default function SettingsScreen() {
     streak = best;
 
     // Bristol
-    const bristolCounts: Record<number, number> = { 1:0,2:0,3:0,4:0,5:0,6:0,7:0 };
+    const bristolCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
     recent.forEach((l) => bristolCounts[l.bristolType]++);
     const bristolDist = BRISTOL_SCALE.map((b) => ({
       ...b, count: bristolCounts[b.type],
@@ -125,10 +187,10 @@ export default function SettingsScreen() {
       .filter((c) => c.count > 0).sort((a, b) => b.count - a.count);
 
     // Effort
-    const effortCounts = [0,0,0,0,0];
+    const effortCounts = [0, 0, 0, 0, 0];
     recent.forEach((l) => effortCounts[l.effort]++);
     const effortDist = effortCounts.map((count, i) => {
-      const eKeys: TranslationKeys[] = ['none','veryMild','moderate','considerable','painful'];
+      const eKeys: TranslationKeys[] = ['none', 'veryMild', 'moderate', 'considerable', 'painful'];
       return {
         level: i, label: t(eKeys[i]), color: EFFORT_COLORS[i],
         count, pct: Math.round((count / total) * 100),
@@ -138,17 +200,17 @@ export default function SettingsScreen() {
 
     // Time of day
     const timeSlots = [
-      { label: t('morning'),   range: '6–12h',  count: 0, color: '#D4A07A' },
+      { label: t('morning'), range: '6–12h', count: 0, color: '#D4A07A' },
       { label: t('afternoon'), range: '12–18h', count: 0, color: '#C4785A' },
-      { label: t('evening'),   range: '18–24h', count: 0, color: '#7A4E35' },
-      { label: t('night'),     range: '0–6h',   count: 0, color: '#3A2A20' },
+      { label: t('evening'), range: '18–24h', count: 0, color: '#7A4E35' },
+      { label: t('night'), range: '0–6h', count: 0, color: '#3A2A20' },
     ];
     recent.forEach((l) => {
       const h = new Date(l.timestamp).getHours();
-      if      (h >= 6  && h < 12) timeSlots[0].count++;
+      if (h >= 6 && h < 12) timeSlots[0].count++;
       else if (h >= 12 && h < 18) timeSlots[1].count++;
-      else if (h >= 18)            timeSlots[2].count++;
-      else                         timeSlots[3].count++;
+      else if (h >= 18) timeSlots[2].count++;
+      else timeSlots[3].count++;
     });
     const timeDist = timeSlots.map((s) => ({ ...s, pct: Math.round((s.count / total) * 100) }))
       .filter((s) => s.count > 0).sort((a, b) => b.count - a.count);
@@ -170,10 +232,18 @@ export default function SettingsScreen() {
 
     // Gut score
     const bristolAvg = recent.reduce((s, l) => s + (BRISTOL_SCORES[l.bristolType] ?? 5), 0) / total;
-    const effortAvg2 = recent.reduce((s, l) => s + (EFFORT_SCORES[l.effort]       ?? 5), 0) / total;
-    const colorAvg   = recent.reduce((s, l) => s + (COLOR_SCORES[l.color]         ?? 5), 0) / total;
+    const effortAvg2 = recent.reduce((s, l) => s + (EFFORT_SCORES[l.effort] ?? 5), 0) / total;
+    const colorAvg = recent.reduce((s, l) => s + (COLOR_SCORES[l.color] ?? 5), 0) / total;
     const perDay2 = total / 30;
-    let regScore = perDay2 >= 1 && perDay2 <= 1.5 ? 10 : perDay2 >= 0.7 || perDay2 <= 2 ? 8 : perDay2 >= 0.4 || perDay2 <= 2.5 ? 6 : 4;
+    let regScore: number;
+    if (perDay2 >= 1 && perDay2 <= 1.5) regScore = 10;
+    else if (perDay2 >= 0.7 && perDay2 < 1) regScore = 8;
+    else if (perDay2 > 1.5 && perDay2 <= 2) regScore = 8;
+    else if (perDay2 >= 0.4 && perDay2 < 0.7) regScore = 6;
+    else if (perDay2 > 2 && perDay2 <= 2.5) regScore = 6;
+    else if (perDay2 >= 0.2 && perDay2 < 0.4) regScore = 4;
+    else if (perDay2 > 2.5 && perDay2 <= 3) regScore = 4;
+    else regScore = 2;
     const gutScore = Math.round(Math.min(10, Math.max(1, 0.40 * bristolAvg + 0.25 * effortAvg2 + 0.20 * colorAvg + 0.15 * regScore)) * 10) / 10;
     const gutLabel = gutScore >= 8.5 ? t('excellent') : gutScore >= 7 ? t('good') : gutScore >= 5 ? t('fair') : t('needsWork');
     const gutColor = gutScore >= 8 ? '#5B8A60' : gutScore >= 6 ? '#B8935A' : '#C4603A';
@@ -229,17 +299,17 @@ export default function SettingsScreen() {
   const addLog = useLogsStore((s) => s.addLog);
 
   const handleSeedData = async () => {
-    const bristols: number[]  = [3,4,4,3,4,5,4,3,4,4,2,4,4,3,4,4,5,4,3,4,6,4,4,3,4];
-    const colors   = ['brown','brown','dark-brown','brown','light-brown','brown','brown','dark-brown','brown','brown','yellow','brown','dark-brown','brown','brown','brown','light-brown','brown','dark-brown','brown','brown','brown','green','brown','dark-brown'];
-    const efforts  = [0,1,0,0,1,2,0,1,0,0,2,1,0,0,1,0,1,0,2,0,3,1,0,0,1];
-    const qtys     = ['medium','medium','medium','small','medium','medium','large','medium','medium','small','medium','medium','medium','large','medium','medium','small','medium','medium','medium','small','medium','medium','large','medium'] as const;
-    const tags     = [['caffeine'],['dairy'],[],['spicy'],['high-fiber'],[],[],['caffeine'],[],[],['gluten'],['dairy'],[],[],[],['caffeine'],[],[],['spicy'],[],[],[],[],['high-fiber'],[]];
-    const symptoms = [[],[],['bloating'],[],[],[],[],['gas'],[],[],[],[],['cramps'],[],[],[],[],[],[],[],[],[],[],[],[]];
+    const bristols: number[] = [3, 4, 4, 3, 4, 5, 4, 3, 4, 4, 2, 4, 4, 3, 4, 4, 5, 4, 3, 4, 6, 4, 4, 3, 4];
+    const colors = ['brown', 'brown', 'dark-brown', 'brown', 'light-brown', 'brown', 'brown', 'dark-brown', 'brown', 'brown', 'yellow', 'brown', 'dark-brown', 'brown', 'brown', 'brown', 'light-brown', 'brown', 'dark-brown', 'brown', 'brown', 'brown', 'green', 'brown', 'dark-brown'];
+    const efforts = [0, 1, 0, 0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 1, 0, 2, 0, 3, 1, 0, 0, 1];
+    const qtys = ['medium', 'medium', 'medium', 'small', 'medium', 'medium', 'large', 'medium', 'medium', 'small', 'medium', 'medium', 'medium', 'large', 'medium', 'medium', 'small', 'medium', 'medium', 'medium', 'small', 'medium', 'medium', 'large', 'medium'] as const;
+    const tags = [['caffeine'], ['dairy'], [], ['spicy'], ['high-fiber'], [], [], ['caffeine'], [], [], ['gluten'], ['dairy'], [], [], [], ['caffeine'], [], [], ['spicy'], [], [], [], [], ['high-fiber'], []];
+    const symptoms = [[], [], ['bloating'], [], [], [], [], ['gas'], [], [], [], [], ['cramps'], [], [], [], [], [], [], [], [], [], [], [], []];
     const now = Date.now();
     const day = 24 * 60 * 60 * 1000;
     for (let i = 0; i < bristols.length; i++) {
       const daysAgo = Math.floor((bristols.length - i) * 1.1);
-      const hour = [7,8,8,9,7,8,14,8,7,9,8,7,8,8,7,9,8,7,15,8,7,8,9,7,8][i];
+      const hour = [7, 8, 8, 9, 7, 8, 14, 8, 7, 9, 8, 7, 8, 8, 7, 9, 8, 7, 15, 8, 7, 8, 9, 7, 8][i];
       const ts = now - daysAgo * day + hour * 3600 * 1000;
       await addLog({
         bristolType: bristols[i] as any,
@@ -259,7 +329,7 @@ export default function SettingsScreen() {
       t('clearDataConfirmBody', logs.length),
       [
         { text: t('cancel'), style: 'cancel' },
-        { text: t('deleteAll'), style: 'destructive', onPress: () => Alert.alert('Done', 'All entries have been deleted.') },
+        { text: t('deleteAll'), style: 'destructive', onPress: clearAllLogs },
       ]
     );
   };
@@ -271,6 +341,111 @@ export default function SettingsScreen() {
           <Text style={styles.screenTitle}>{t('settingsTitle')}</Text>
         </Animated.View>
 
+        {/* ── Premium ── */}
+        <Animated.View entering={FadeInDown.delay(60).duration(400)}>
+          <Text style={styles.groupLabel}>{t('premiumSection')}</Text>
+          {isPremium ? (
+            <View style={styles.group}>
+              <View style={styles.row}>
+                <View style={styles.rowLeft}>
+                  <View style={[styles.iconBox, { backgroundColor: '#A0724E18' }]}>
+                    <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 30, height: 30 }} />
+                  </View>
+                  <View>
+                    <Text style={styles.rowTitle}>{t('premiumActive')}</Text>
+                    <Text style={styles.rowSub}>{t('premiumActiveSub')}</Text>
+                  </View>
+                </View>
+              </View>
+              <View style={styles.separator} />
+              <TouchableOpacity style={styles.row} onPress={handleCustomerCenter} activeOpacity={0.7}>
+                <View style={styles.rowLeft}>
+                  <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                    <Settings2 size={16} color={Colors.primary} strokeWidth={1.8} />
+                  </View>
+                  <View>
+                    <Text style={styles.rowTitle}>{t('premiumManage')}</Text>
+                    <Text style={styles.rowSub}>{t('premiumManageSub')}</Text>
+                  </View>
+                </View>
+                <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.group, 
+                  { 
+                    borderColor: '#9A761F', 
+                    borderWidth: 2.5, 
+                    padding: 20, 
+                    marginBottom: 16, 
+                    backgroundColor: '#FAFAF9', 
+                    overflow: 'hidden',
+                    shadowColor: '#9A761F',
+                    shadowOffset: { width: 0, height: 6 },
+                    shadowOpacity: 0.25,
+                    shadowRadius: 10,
+                    elevation: 5
+                  }
+                ]}
+                onPress={handleOpenPaywall}
+                activeOpacity={0.8}
+              >
+                <Image 
+                  source={{ uri: 'https://images.unsplash.com/photo-1490645935967-10de6ba17061?q=80&w=1080&auto=format&fit=crop' }} 
+                  style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.3 }}
+                  resizeMode="cover"
+                />
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
+                  <View style={{ marginRight: 16, alignItems: 'center', justifyContent: 'center' }}>
+                    <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 54, height: 54 }} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 18, fontWeight: '900', color: '#000000', letterSpacing: 0.1, marginBottom: 3 }}>
+                      {t('premiumUpgrade') || 'PoopIt Premium'}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: '#1A1A1A', fontWeight: '600' }}>
+                      {t('premiumUpgradeSub') || 'Unlock advanced insights and charts'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={{
+                  backgroundColor: 'transparent',
+                  borderWidth: 2,
+                  borderColor: '#9A761F',
+                  borderRadius: 14,
+                  paddingVertical: 12,
+                  alignItems: 'center',
+                  flexDirection: 'row',
+                  justifyContent: 'center',
+                }}>
+                  <Text style={{ color: '#9A761F', fontSize: 15, fontWeight: '800', marginRight: 6, letterSpacing: 0.2 }}>
+                    {t('premiumUpgrade') || 'Get Premium'}
+                  </Text>
+                  <ChevronRight size={18} color="#9A761F" strokeWidth={3} style={{ marginTop: 1 }} />
+                </View>
+              </TouchableOpacity>
+
+              <View style={[styles.group, { marginTop: 0 }]}>
+                    <TouchableOpacity style={styles.row} onPress={handleRestorePurchases} activeOpacity={0.7}>
+                      <View style={styles.rowLeft}>
+                        <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                          <Settings2 size={16} color={Colors.primary} strokeWidth={1.8} />
+                        </View>
+                        <View>
+                          <Text style={styles.rowTitle}>{t('premiumRestore')}</Text>
+                        </View>
+                      </View>
+                      <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+                    </TouchableOpacity>
+                  </View>
+                </>
+              )}
+            </Animated.View>
         {/* ── Data ── */}
         <Animated.View entering={FadeInDown.delay(80).duration(400)}>
           <Text style={styles.groupLabel}>{t('dataSection')}</Text>
@@ -299,6 +474,18 @@ export default function SettingsScreen() {
                     <View>
                       <Text style={[styles.rowTitle, { color: '#5B8A60' }]}>Generate test data</Text>
                       <Text style={styles.rowSub}>Add 25 sample entries (Expo Go only)</Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+                <View style={styles.separator} />
+                <TouchableOpacity style={styles.row} onPress={() => setPremium(!isPremium)} activeOpacity={0.7}>
+                  <View style={styles.rowLeft}>
+                    <View style={[styles.iconBox, { backgroundColor: '#9A761F18' }]}>
+                      <Image source={require('@/assets/icons_finales/icon_premium.png')} style={{ width: 30, height: 30 }} />
+                    </View>
+                    <View>
+                      <Text style={[styles.rowTitle, { color: '#9A761F' }]}>Dev: Toggle Premium</Text>
+                      <Text style={styles.rowSub}>Turn premium {isPremium ? 'OFF' : 'ON'} (Expo Go only)</Text>
                     </View>
                   </View>
                 </TouchableOpacity>
@@ -341,24 +528,48 @@ export default function SettingsScreen() {
           </View>
         </Animated.View>
 
+        {/* ── Reminders ── */}
+        <Animated.View entering={FadeInDown.delay(170).duration(400)}>
+          <Text style={styles.groupLabel}>{t('notifSection')}</Text>
+          <View style={styles.group}>
+            <View style={styles.row}>
+              <View style={styles.rowLeft}>
+                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                  <Bell size={16} color={Colors.primary} strokeWidth={1.8} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowTitle}>{t('notifReminder')}</Text>
+                  <Text style={styles.rowSub}>{t('notifReminderSub')}</Text>
+                </View>
+              </View>
+              <Switch
+                value={notifEnabled}
+                onValueChange={handleNotifToggle}
+                trackColor={{ false: Colors.border, true: Colors.primary + '60' }}
+                thumbColor={notifEnabled ? Colors.primary : Colors.textTertiary}
+              />
+            </View>
+          </View>
+        </Animated.View>
+
         {/* ── About ── */}
         <Animated.View entering={FadeInDown.delay(200).duration(400)}>
           <Text style={styles.groupLabel}>{t('aboutSection')}</Text>
-          <View style={styles.group}>
-            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => setShowLanguage(true)} activeOpacity={0.7}>
-              <View style={styles.rowLeft}>
-                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
-                  <Globe size={16} color={Colors.primary} strokeWidth={1.8} />
-                </View>
-                <View>
-                  <Text style={styles.rowTitle}>{t('language')}</Text>
-                  <Text style={styles.rowSub}>{LANGUAGE_META[language].native}</Text>
-                </View>
-              </View>
-              <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
-            </TouchableOpacity>
-            <View style={styles.separator} />
-            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => setShowPrivacy(true)} activeOpacity={0.7}>
+<View style={styles.group}>
+<TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => setShowLanguage(true)} activeOpacity={0.7}>
+<View style={styles.rowLeft}>
+<View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+<Globe size={16} color={Colors.primary} strokeWidth={1.8} />
+</View>
+<View>
+<Text style={styles.rowTitle}>{t('language')}</Text>
+<Text style={styles.rowSub}>{LANGUAGE_META[language].native}</Text>
+</View>
+</View>
+<ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+</TouchableOpacity>
+<View style={styles.separator} />
+<TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => setShowPrivacy(true)} activeOpacity={0.7}>
               <View style={styles.rowLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
                   <Shield size={16} color={Colors.primary} strokeWidth={1.8} />
@@ -371,15 +582,148 @@ export default function SettingsScreen() {
               <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
             </TouchableOpacity>
             <View style={styles.separator} />
-            <View style={[styles.row, { justifyContent: 'space-between' }]}>
+            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => {
+              const url = 'market://details?id=com.popit.app';
+              const fallback = 'https://play.google.com/store/apps/details?id=com.popit.app';
+              Linking.openURL(url).catch(() => Linking.openURL(fallback));
+            }} activeOpacity={0.7}>
+              <View style={styles.rowLeft}>
+                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                  <Star size={16} color={Colors.primary} strokeWidth={1.8} />
+                </View>
+                <View>
+                  <Text style={styles.rowTitle}>{t('rateFeedback')}</Text>
+                  <Text style={styles.rowSub}>{t('rateFeedbackSub')}</Text>
+                </View>
+              </View>
+              <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+            </TouchableOpacity>
+            <View style={styles.separator} />
+            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => Linking.openURL('mailto:contactomglezg@gmail.com')} activeOpacity={0.7}>
+              <View style={styles.rowLeft}>
+                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                  <Mail size={16} color={Colors.primary} strokeWidth={1.8} />
+                </View>
+                <View>
+                  <Text style={styles.rowTitle}>{t('contact')}</Text>
+                  <Text style={styles.rowSub}>contactomglezg@gmail.com</Text>
+                </View>
+              </View>
+              <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+            </TouchableOpacity>
+            <View style={styles.separator} />
+            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => setShowOnboarding(true)} activeOpacity={0.7}>
+              <View style={styles.rowLeft}>
+                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                  <PlayCircle size={16} color={Colors.primary} strokeWidth={1.8} />
+                </View>
+                <View>
+                  <Text style={styles.rowTitle}>{t('replayTutorial')}</Text>
+                </View>
+              </View>
+              <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+            </TouchableOpacity>
+            <View style={styles.separator} />
+            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => setShowMoreApps(true)} activeOpacity={0.7}>
+              <View style={styles.rowLeft}>
+                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                  <LayoutGrid size={16} color={Colors.primary} strokeWidth={1.8} />
+                </View>
+                <View>
+                  <Text style={styles.rowTitle}>{t('moreApps')}</Text>
+                  <Text style={styles.rowSub}>{t('moreAppsSub')}</Text>
+                </View>
+              </View>
+              <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+            </TouchableOpacity>
+            <View style={styles.separator} />
+            <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} activeOpacity={1} onPress={() => {
+              const nextCount = versionClickCount + 1;
+              setVersionClickCount(nextCount);
+              if (nextCount === 8) {
+                setVersionClickCount(0);
+                handleSeedData();
+              }
+            }}>
               <Text style={styles.rowTitle}>{t('version')}</Text>
-              <Text style={styles.rowSub}>1.0.0</Text>
-            </View>
+              <Text style={styles.rowSub}>2.0.0</Text>
+            </TouchableOpacity>
+
+            {__DEV__ && (
+              <>
+                <View style={styles.separator} />
+                <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={() => {
+                  try {
+                    DevSettings.reload();
+                  } catch (e) {
+                    console.log('Reload not supported in this run mode');
+                  }
+                }} activeOpacity={0.7}>
+                  <View style={styles.rowLeft}>
+                    <View style={[styles.iconBox, { backgroundColor: '#DC2626' + '18' }]}>
+                      <RefreshCw size={16} color={'#DC2626'} strokeWidth={1.8} />
+                    </View>
+                    <View>
+                      <Text style={styles.rowTitle}>Dev: App Reload</Text>
+                      <Text style={styles.rowSub}>Forces a bundle reload</Text>
+                    </View>
+                  </View>
+                  <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+                </TouchableOpacity>
+                <View style={styles.separator} />
+                <TouchableOpacity style={[styles.row, { justifyContent: 'space-between' }]} onPress={async () => {
+                  await startIntro();
+                  Alert.alert('Pip intro reseteado', 'Ve al dashboard y pulsa en el gato.');
+                }} activeOpacity={0.7}>
+                  <View style={styles.rowLeft}>
+                    <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                      <PlayCircle size={16} color={Colors.primary} strokeWidth={1.8} />
+                    </View>
+                    <View>
+                      <Text style={styles.rowTitle}>Dev: Simular usuario nuevo (Pip)</Text>
+                      <Text style={styles.rowSub}>Reactiva la presentación del gato</Text>
+                    </View>
+                  </View>
+                  <ChevronRight size={16} color={Colors.textTertiary} strokeWidth={1.8} />
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         </Animated.View>
 
         <Text style={styles.footer}>{t('footer')}</Text>
       </ScrollView>
+
+      {/* ── Onboarding / Tutorial ── */}
+      {showOnboarding && (
+        <Onboarding visible={showOnboarding} onDone={() => setShowOnboarding(false)} />
+      )}
+
+      {/* ── More Apps Sheet ── */}
+      <Modal visible={showMoreApps} transparent animationType="slide" onRequestClose={() => setShowMoreApps(false)}>
+        <TouchableOpacity style={sheet.backdrop} activeOpacity={1} onPress={() => setShowMoreApps(false)} />
+        <View style={[sheet.panel, { paddingBottom: insets.bottom + 12 }]}>
+          <View style={sheet.handle} />
+          <Text style={sheet.title}>{t('moreApps')}</Text>
+          <Text style={sheet.sub}>{t('moreAppsSub')}</Text>
+          <TouchableOpacity style={sheet.option} activeOpacity={0.7} onPress={() => { setShowMoreApps(false); Linking.openURL('https://manuelgonzga.github.io/'); }}>
+            <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+              <LayoutGrid size={16} color={Colors.primary} strokeWidth={1.8} />
+            </View>
+            <Text style={sheet.optionText}>{t('moreAppsWebsite')}</Text>
+          </TouchableOpacity>
+          <View style={sheet.divider} />
+          <TouchableOpacity style={sheet.option} activeOpacity={0.7} onPress={() => { setShowMoreApps(false); Linking.openURL('https://play.google.com/store/apps/developer?id=Gleria+Studio&hl=es_419'); }}>
+            <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+              <Star size={16} color={Colors.primary} strokeWidth={1.8} />
+            </View>
+            <Text style={sheet.optionText}>{t('moreAppsPlayStore')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={sheet.cancel} activeOpacity={0.7} onPress={() => setShowMoreApps(false)}>
+            <Text style={sheet.cancelText}>{t('cancel')}</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
 
       {/* ── Monthly Report Modal ── */}
       <Modal visible={showReport} animationType="slide" onRequestClose={() => setShowReport(false)}>
@@ -418,9 +762,9 @@ export default function SettingsScreen() {
                 </View>
                 <View style={rpt.scoreDivider} />
                 <View style={rpt.scoreRight}>
-                  <StatItem label={t('statTotalLogs')}  value={String(report.total)} />
+                  <StatItem label={t('statTotalLogs')} value={String(report.total)} />
                   <StatItem label={t('statActiveDays')} value={`${report.activeDays}/30`} />
-                  <StatItem label={t('statAvgPerDay')}  value={report.avgPerDay} />
+                  <StatItem label={t('statAvgPerDay')} value={report.avgPerDay} />
                   <StatItem label={t('statBestStreak')} value={`${report.streak}d`} />
                 </View>
               </View>
@@ -714,7 +1058,7 @@ function StatItem({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: Colors.background },
+  root: { flex: 1, backgroundColor: 'transparent' },
   header: { paddingHorizontal: 24, paddingTop: 16, paddingBottom: 8 },
   screenTitle: { fontSize: 28, fontWeight: '700', color: Colors.textPrimary, letterSpacing: -0.8 },
   groupLabel: { fontSize: 11, fontWeight: '600', color: Colors.textTertiary, letterSpacing: 1, textTransform: 'uppercase', paddingHorizontal: 24, marginTop: 24, marginBottom: 8 },
@@ -733,7 +1077,7 @@ const modal = StyleSheet.create({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingHorizontal: 24, paddingBottom: 20 },
   title: { fontSize: 24, fontWeight: '700', color: Colors.textPrimary, letterSpacing: -0.6 },
   subtitle: { fontSize: 13, color: Colors.textTertiary, marginTop: 2 },
-  closeBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, alignItems: 'center', justifyContent: 'center' },
+  closeBtn: { width: 54, height: 54, borderRadius: 16, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, alignItems: 'center', justifyContent: 'center' },
   typeCard: { backgroundColor: Colors.surfaceElevated, borderRadius: 16, padding: 14, borderWidth: 1 },
   cardRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   typeBadge: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
@@ -809,4 +1153,26 @@ const prv = StyleSheet.create({
   lastUpdated: { fontSize: 12, color: Colors.textTertiary, marginBottom: 20 },
   section: { fontSize: 15, fontWeight: '700', color: Colors.textPrimary, marginTop: 20, marginBottom: 6 },
   body: { fontSize: 14, color: Colors.textSecondary, lineHeight: 22 },
+});
+
+const sheet = StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: '#00000055' },
+  panel: {
+    backgroundColor: Colors.background,
+    borderTopLeftRadius: 20, borderTopRightRadius: 20,
+    paddingHorizontal: 20, paddingTop: 12,
+    borderTopWidth: 1, borderColor: Colors.borderLight,
+  },
+  handle: {
+    width: 36, height: 4, borderRadius: 2,
+    backgroundColor: Colors.border,
+    alignSelf: 'center', marginBottom: 16,
+  },
+  title: { fontSize: 16, fontWeight: '700', color: Colors.textPrimary, letterSpacing: -0.3, marginBottom: 2 },
+  sub: { fontSize: 12, color: Colors.textTertiary, marginBottom: 16 },
+  option: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14 },
+  optionText: { fontSize: 15, color: Colors.textPrimary, fontWeight: '500' },
+  divider: { height: 1, backgroundColor: Colors.borderLight },
+  cancel: { marginTop: 8, paddingVertical: 14, alignItems: 'center' },
+  cancelText: { fontSize: 15, color: Colors.textTertiary, fontWeight: '500' },
 });
